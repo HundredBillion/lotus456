@@ -1165,16 +1165,7 @@ impl<H: Host> Runner<'_, H> {
                     self.wb.sheet_mut(s).default_format = fmt;
                 }
             }
-            A::Label(prefix) => {
-                for at in range(0).addresses().collect::<Vec<_>>() {
-                    if let Some(Cell::Label { prefix: p, .. }) = self.wb.sheets[at.sheet as usize]
-                        .cells
-                        .get_mut(&(at.row, at.col))
-                    {
-                        *p = prefix;
-                    }
-                }
-            }
+            A::Label(prefix) => self.wb.align_labels(range(0), prefix),
             A::GlobalLabel(prefix) => self.classic_settings.label_prefix = Some(prefix),
             A::Erase => self.wb.erase(range(0)),
             A::NameCreate => {

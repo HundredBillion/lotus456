@@ -17,7 +17,7 @@
 
 use crate::address::{Address, CellRef};
 use crate::formula::Expr;
-use crate::workbook::{Cell, NamedRange, NumberFormat, Workbook};
+use crate::workbook::{Cell, LabelPrefix, NamedRange, NumberFormat, Workbook};
 use std::collections::BTreeMap;
 
 /// A rectangular block of cells, `start` the top-left-front corner.
@@ -366,6 +366,23 @@ impl Workbook {
                     r[o..o + 2].copy_from_slice(&a.row.to_le_bytes());
                     r[o + 2] = a.sheet;
                     r[o + 3] = a.col;
+                }
+            }
+        }
+    }
+
+    /// Apply a label prefix to the populated labels in the block.
+    pub fn align_labels(&mut self, b: Block, prefix: LabelPrefix) {
+        let cols = b.start.col..=b.end.col;
+        for s in b.start.sheet..=b.end.sheet {
+            let cells = &mut self.sheet_mut(s).cells;
+            let start = (b.start.row, b.start.col);
+            let end = (b.end.row, b.end.col);
+            for (&(_, col), cell) in cells.range_mut(start..=end) {
+                if cols.contains(&col) {
+                    if let Cell::Label { prefix: old, .. } = cell {
+                        *old = prefix;
+                    }
                 }
             }
         }

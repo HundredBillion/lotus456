@@ -72,13 +72,47 @@ fn verified(path: &Path) -> io::Result<bool> {
     Ok(format!("{:x}", hash.finalize()) == receipt_text)
 }
 
-fn stage(
-    dir: &Path,
-    tag: &str,
-    size: u64,
-    digest: &str,
-    mut body: impl Read,
-) -> io::Result<PathBuf> {
+struct VerifiedReader<'a, R> {
+    reader: R,
+    remaining: u64,
+    expected: &'a str,
+    hash: Sha256,
+}
+
+impl<'a, R: Read> VerifiedReader<'a, R> {
+    fn new(reader: R, size: u64, digest: &'a str) -> Self {
+        Self {
+            reader,
+            remaining: size,
+            expected: digest,
+            hash: Sha256::new(),
+        }
+    }
+}
+
+impl<R: Read> Read for VerifiedReader<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let n = self.reader.read(out)?;
+        if n == 0 {
+            if self.remaining != 0 || format!("{:x}", self.hash.clone().finalize()) != self.expected
+            {
+                return Err(io::Error::other("Update verification failed"));
+            }
+        } else {
+            self.remaining = self
+                .remaining
+                .checked_sub(n as u64)
+                .ok_or_else(|| io::Error::other("Oversized update"))?;
+            self.hash.update(&out[..n]);
+        }
+        Ok(n)
+    }
+}
+
+fn stage(dir: &Path, tag: &str, size: u64, digest: &str, body: impl Read) -> io::Result<PathBuf> {
     if stable(tag).is_none() || !(1..=MAX_BYTES).contains(&size) {
         return Err(io::Error::other("Invalid update metadata"));
     }
@@ -91,24 +125,10 @@ fn stage(
     }
     dirs.create(dir)?;
     let mut staged = tempfile::NamedTempFile::new_in(dir)?;
-    let mut hash = Sha256::new();
-    let mut count = 0;
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let n = body.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        count += n as u64;
-        if count > size {
-            return Err(io::Error::other("Oversized update"));
-        }
-        hash.update(&buffer[..n]);
-        staged.write_all(&buffer[..n])?;
-    }
-    if count != size || format!("{:x}", hash.finalize()) != digest {
-        return Err(io::Error::other("Update verification failed"));
-    }
+    io::copy(
+        &mut VerifiedReader::new(body, size, digest),
+        staged.as_file_mut(),
+    )?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -234,12 +254,41 @@ struct Asset {
     digest: Option<String>,
 }
 
+impl Asset {
+    fn sha256(&self) -> Option<String> {
+        let digest = self.digest.as_deref()?.strip_prefix("sha256:")?;
+        (digest.len() == 64
+            && digest.bytes().all(|b| b.is_ascii_hexdigit())
+            && (1..=MAX_BYTES).contains(&self.size))
+        .then(|| digest.to_ascii_lowercase())
+    }
+}
+
+#[derive(Clone)]
+struct GzipAsset {
+    size: u64,
+    digest: String,
+}
+
 #[derive(Clone)]
 struct Offer {
     tag: String,
     id: u64,
     size: u64,
     digest: String,
+    gzip: Option<GzipAsset>,
+}
+
+impl Offer {
+    fn stage(&self, dir: &Path, body: impl Read) -> io::Result<PathBuf> {
+        if let Some(gzip) = &self.gzip {
+            let compressed = VerifiedReader::new(body, gzip.size, &gzip.digest);
+            let decoded = flate2::read::MultiGzDecoder::new(compressed);
+            stage(dir, &self.tag, self.size, &self.digest, decoded)
+        } else {
+            stage(dir, &self.tag, self.size, &self.digest, body)
+        }
+    }
 }
 
 impl Release {
@@ -247,28 +296,35 @@ impl Release {
         if self.draft || self.prerelease || !is_newer(current, &self.tag_name) {
             return None;
         }
-        let name = format!(
-            "lotus456-desktop-{target}{}",
-            if target.ends_with("-windows-msvc") {
-                ".exe"
-            } else {
-                ""
-            }
-        );
-        let a = self.assets.into_iter().find(|a| a.name == name)?;
-        let digest = a.digest?.strip_prefix("sha256:")?.to_owned();
-        if digest.len() != 64
-            || !digest.bytes().all(|b| b.is_ascii_hexdigit())
-            || !(1..=MAX_BYTES).contains(&a.size)
-        {
-            return None;
-        }
-        Some(Offer {
+        let suffix = if target.ends_with("-windows-msvc") {
+            ".exe"
+        } else {
+            ""
+        };
+        let name = format!("lotus456-desktop-{target}{suffix}");
+        let raw = self.assets.iter().find(|a| a.name == name)?;
+        let mut offer = Offer {
             tag: self.tag_name,
-            id: a.id,
-            size: a.size,
-            digest: digest.to_ascii_lowercase(),
-        })
+            id: raw.id,
+            size: raw.size,
+            digest: raw.sha256()?,
+            gzip: None,
+        };
+        let gzip_name = format!("{name}.gz");
+        if let Some(asset) = self
+            .assets
+            .iter()
+            .find(|a| a.name == gzip_name && a.size < raw.size)
+        {
+            if let Some(digest) = asset.sha256() {
+                offer.id = asset.id;
+                offer.gzip = Some(GzipAsset {
+                    size: asset.size,
+                    digest,
+                });
+            }
+        }
+        Some(offer)
     }
 }
 
@@ -300,7 +356,9 @@ fn save_token(path: &Path, token: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn request(path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+type GetRequest = ureq::RequestBuilder<ureq::typestate::WithoutBody>;
+
+fn request(path: &str, accept: &str) -> Result<GetRequest, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_global(Some(Duration::from_secs(180)))
@@ -324,39 +382,61 @@ fn request(path: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>,
             Err(e) => return Err(format!("Could not read update credentials: {e}")),
         }
     }
+    Ok(req)
+}
+
+fn send(req: GetRequest) -> Result<ureq::http::Response<ureq::Body>, String> {
     req.call()
         .map_err(|e| match e { ureq::Error::StatusCode(401 | 403 | 404) => "GitHub could not grant access to this private release. Check your token or retry later.".into(), other => format!("Update request failed: {other}") })
 }
 
-fn check(current: &str, target: &str) -> Result<Option<Offer>, String> {
-    let release: Release = request("releases/latest", "application/vnd.github+json")?
-        .body_mut()
-        .with_config()
-        .limit(1024 * 1024)
-        .read_json()
-        .map_err(|e| e.to_string())?;
-    Ok(release.offer(current, target))
+#[derive(Default, Clone)]
+struct ReleaseCheck {
+    etag: Option<ureq::http::HeaderValue>,
+    offer: Option<Offer>,
+}
+
+impl ReleaseCheck {
+    fn refresh(self, mut req: GetRequest, current: &str, target: &str) -> Result<Self, String> {
+        use ureq::http::{header, StatusCode};
+        if let Some(etag) = &self.etag {
+            req = req.header(header::IF_NONE_MATCH, etag);
+        }
+        let mut response = send(req)?;
+        if self.etag.is_some() && response.status() == StatusCode::NOT_MODIFIED {
+            return Ok(self);
+        }
+        let release: Release = response
+            .body_mut()
+            .with_config()
+            .limit(1024 * 1024)
+            .read_json()
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            etag: response.headers().get(header::ETAG).cloned(),
+            offer: release.offer(current, target),
+        })
+    }
 }
 
 fn download(offer: &Offer) -> Result<(), String> {
-    let mut response = request(
+    let req = request(
         &format!("releases/assets/{}", offer.id),
         "application/octet-stream",
-    )?;
-    stage(
-        &directory().map_err(|e| e.to_string())?,
-        &offer.tag,
-        offer.size,
-        &offer.digest,
-        response.body_mut().as_reader(),
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    )?
+    .header("Accept-Encoding", "identity");
+    let mut response = send(req)?;
+    offer
+        .stage(
+            &directory().map_err(|e| e.to_string())?,
+            response.body_mut().as_reader(),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 enum State {
-    Idle,
-    Available(Offer),
+    Checked(ReleaseCheck),
     Installed,
 }
 
@@ -372,7 +452,7 @@ pub struct Updates {
 impl Default for Updates {
     fn default() -> Self {
         Self {
-            state: State::Idle,
+            state: State::Checked(ReleaseCheck::default()),
             worker: None,
             next_check: Instant::now(),
             error: None,
@@ -437,7 +517,10 @@ impl Updates {
                 Ok(Err(e)) => self.error = Some(e),
                 Err(Disconnected) => self.error = Some("Update worker stopped".into()),
                 Err(Empty) => {
-                    if matches!(self.state, State::Available(_)) {
+                    if matches!(
+                        self.state,
+                        State::Checked(ReleaseCheck { offer: Some(_), .. })
+                    ) {
                         ui.label("Downloading update…");
                     }
                     return false;
@@ -445,12 +528,14 @@ impl Updates {
             }
             self.worker = None;
         }
-        if !matches!(self.state, State::Installed) {
+        if let State::Checked(last) = &self.state {
             let now = Instant::now();
             if now >= self.next_check {
                 self.next_check = now + Duration::from_secs(6 * 3600);
+                let last = last.clone();
                 self.run(ui.ctx(), move || {
-                    Ok(check(current, target)?.map_or(State::Idle, State::Available))
+                    let req = request("releases/latest", "application/vnd.github+json")?;
+                    Ok(State::Checked(last.refresh(req, current, target)?))
                 });
                 return false;
             }
@@ -458,8 +543,10 @@ impl Updates {
                 .request_repaint_after(self.next_check.saturating_duration_since(now));
         }
         match &self.state {
-            State::Idle => {}
-            State::Available(offer) => {
+            State::Checked(ReleaseCheck { offer: None, .. }) => {}
+            State::Checked(ReleaseCheck {
+                offer: Some(offer), ..
+            }) => {
                 if ui
                     .button(format!("Update Available ({})", offer.tag))
                     .clicked()
@@ -583,6 +670,109 @@ mod tests {
         ] {
             assert!(r.offer("v1.0.0", target).is_none());
         }
+    }
+
+    #[test]
+    fn smaller_gzip_asset_installs_the_verified_raw_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = vec![b'L'; 4096];
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&bytes).unwrap();
+        let gzip = encoder.finish().unwrap();
+        let target = "x86_64-unknown-linux-gnu";
+        let raw_name = format!("lotus456-desktop-{target}");
+        let raw = Asset {
+            name: raw_name.clone(),
+            id: 1,
+            size: bytes.len() as u64,
+            digest: Some(format!("sha256:{:x}", Sha256::digest(&bytes))),
+        };
+        let compressed = Asset {
+            name: format!("{raw_name}.gz"),
+            id: 2,
+            size: gzip.len() as u64,
+            digest: Some(format!("sha256:{:x}", Sha256::digest(&gzip))),
+        };
+        let release = Release {
+            tag_name: "v2.0.0".into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![compressed, raw],
+        };
+        let offer = release.offer("v1.0.0", target).unwrap();
+        assert_eq!(offer.id, 2);
+        assert!(offer.stage(dir.path(), &gzip[..gzip.len() - 3]).is_err());
+        assert!(latest_installed(dir.path(), "v1.0.0").is_none());
+        let path = offer.stage(dir.path(), gzip.as_slice()).unwrap();
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        let smaller = Offer {
+            size: 1,
+            ..offer.clone()
+        };
+        assert!(smaller.stage(dir.path(), gzip.as_slice()).is_err());
+        let wrong_digest = Offer {
+            digest: "a".repeat(64),
+            ..offer
+        };
+        assert!(wrong_digest.stage(dir.path(), gzip.as_slice()).is_err());
+    }
+
+    #[test]
+    fn unchanged_release_poll_keeps_offer_and_transfers_no_metadata_body() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/latest", server.local_addr().unwrap());
+        let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).build().into();
+        let server = std::thread::spawn(move || {
+            let body = format!(
+                r#"{{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{{"name":"lotus456-desktop-test","id":9,"size":42,"digest":"sha256:{}"}}]}}"#,
+                "a".repeat(64)
+            );
+            for poll in 0..3 {
+                let (mut stream, _) = server.accept().unwrap();
+                let headers: Vec<_> = BufReader::new(&stream)
+                    .lines()
+                    .map(Result::unwrap)
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                assert_eq!(
+                    headers
+                        .iter()
+                        .any(|line| line.eq_ignore_ascii_case("If-None-Match: W/\"one\"")),
+                    poll > 0
+                );
+                let (status, etag, body) = match poll {
+                    0 => ("200 OK", "ETag: W/\"one\"\r\n", body.as_str()),
+                    1 => ("304 Not Modified", "", ""),
+                    _ => (
+                        "200 OK",
+                        "",
+                        r#"{"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[]}"#,
+                    ),
+                };
+                let (encoding, payload) = if poll == 0 {
+                    assert!(headers.iter().any(|line| {
+                        let header = line.to_ascii_lowercase();
+                        header.starts_with("accept-encoding:") && header.contains("gzip")
+                    }));
+                    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+                    encoder.write_all(body.as_bytes()).unwrap();
+                    ("Content-Encoding: gzip\r\n", encoder.finish().unwrap())
+                } else {
+                    ("", body.as_bytes().to_vec())
+                };
+                write!(stream, "HTTP/1.1 {status}\r\n{etag}{encoding}Connection: close\r\nContent-Length: {}\r\n\r\n", payload.len()).unwrap();
+                stream.write_all(&payload).unwrap();
+            }
+        });
+        let mut cached = ReleaseCheck::default();
+        for expected_id in [Some(9), Some(9), None] {
+            cached = cached.refresh(agent.get(&url), "v1.0.0", "test").unwrap();
+            assert_eq!(cached.offer.as_ref().map(|offer| offer.id), expected_id);
+        }
+        assert!(cached.etag.is_none());
+        server.join().unwrap();
     }
 
     #[test]

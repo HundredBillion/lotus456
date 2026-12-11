@@ -333,8 +333,10 @@ retain their licenses, and the grant excludes the material extracted from
 
 Tagged desktop releases check for newer stable GitHub releases at startup and
 every six hours. Click **Update Available** to download the desktop executable
-for this platform. Lotus 456 checks its length and SHA-256 digest against
-GitHub's release metadata before installing it alongside the current version.
+for this platform. When the release includes a smaller gzip download, the
+updater uses it and verifies both the download and the unpacked executable
+against the sizes and SHA-256 digests in GitHub’s release metadata. Older
+releases can still supply the executable directly.
 The updater can download public releases anonymously.
 
 Choose **Save and restart** to reopen the workbook in the new version, or

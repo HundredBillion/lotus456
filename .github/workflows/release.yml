@@ -57,7 +57,6 @@ jobs:
           bin="target/${{ matrix.target }}/release"
           ext=""
           [[ "${{ runner.os }}" == "Windows" ]] && ext=".exe"
-          cp "$bin/lotus456$ext" "lotus456-desktop-${{ matrix.target }}$ext"
           cp "$bin/l456$ext" "$bin/lotus456$ext" README.md LICENSE-0BSD LICENSE-MIT LICENSE-APACHE "$name/"
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             7z a "$name.zip" "$name" >/dev/null
@@ -88,7 +87,6 @@ jobs:
         with:
           name: ${{ matrix.target }}
           path: |
-            lotus456-desktop-${{ matrix.target }}*
             ${{ env.ASSET }}
             ${{ env.INSTALLER }}
 
@@ -109,6 +107,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
+          # Reuse the executable already transferred inside each platform package.
+          for package in *.tar.gz *.zip; do
+            case "$package" in
+              *.tar.gz)
+                folder="${package%.tar.gz}"
+                desktop="lotus456-desktop-${folder#lotus456-"$GITHUB_REF_NAME"-}"
+                tar -xOzf "$package" "$folder/lotus456" > "$desktop"
+                ;;
+              *.zip)
+                folder="${package%.zip}"
+                desktop="lotus456-desktop-${folder#lotus456-"$GITHUB_REF_NAME"-}.exe"
+                unzip -p "$package" "$folder/lotus456.exe" > "$desktop"
+                ;;
+            esac
+            test -s "$desktop"
+            gzip -n -6 -c "$desktop" > "$desktop.gz"
+          done
           sha256sum * > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" * \
             --repo "$GITHUB_REPOSITORY" --draft \

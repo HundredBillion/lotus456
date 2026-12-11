@@ -1159,13 +1159,7 @@ impl Session {
     /// Label alignment for the selection's labels.
     pub fn align_labels(&mut self, prefix: LabelPrefix) {
         self.checkpoint();
-        for at in self.selection().addresses().collect::<Vec<_>>() {
-            if let Some(lotus_file::Cell::Label { prefix: p, .. }) =
-                self.wb.sheet_mut(at.sheet).cells.get_mut(&(at.row, at.col))
-            {
-                *p = prefix;
-            }
-        }
+        self.wb.align_labels(self.selection(), prefix);
     }
 
     /// Set a style property on the selection.
@@ -1381,6 +1375,37 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn align_sparse_multisheet_selection_and_undo() {
+        let mut s = Session::default();
+        let label = |prefix| Cell::Label {
+            prefix,
+            text: "Sales".into(),
+        };
+        let first = Address::new(0, 1, 0);
+        let last = Address::new(1, 254, u16::MAX);
+        let outside = Address::new(0, 255, 400);
+        let number = Address::new(1, 37, 1000);
+        for at in [first, last, outside] {
+            s.wb.set(at, label(LabelPrefix::Left));
+        }
+        s.wb.set(number, Cell::Number(7.0));
+        s.go(first, false);
+        s.go(last, true);
+        s.align_labels(LabelPrefix::Right);
+        assert!(s.dirty && s.can_undo());
+        for at in [first, last] {
+            assert_eq!(s.wb.get(at), Some(&label(LabelPrefix::Right)));
+        }
+        assert_eq!(s.wb.get(outside), Some(&label(LabelPrefix::Left)));
+        assert_eq!(s.wb.get(number), Some(&Cell::Number(7.0)));
+        assert_eq!(s.wb.sheets.iter().map(|s| s.cells.len()).sum::<usize>(), 4);
+        s.undo();
+        assert_eq!(s.wb.get(last), Some(&label(LabelPrefix::Left)));
+        s.redo();
+        assert_eq!(s.wb.get(first), Some(&label(LabelPrefix::Right)));
+    }
 
     #[test]
     fn external_paste_overflow_is_atomic() {

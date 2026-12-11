@@ -2025,6 +2025,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "eframe",
+ "flate2",
  "libc",
  "lotus-calc",
  "lotus-file",
@@ -3798,6 +3799,7 @@ checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
 dependencies = [
  "base64",
  "cookie_store",
+ "flate2",
  "log",
  "percent-encoding",
  "rustls",
