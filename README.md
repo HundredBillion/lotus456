@@ -335,13 +335,7 @@ Tagged desktop releases check for newer stable GitHub releases at startup and
 every six hours. Click **Update Available** to download the desktop executable
 for this platform. Lotus 456 checks its length and SHA-256 digest against
 GitHub's release metadata before installing it alongside the current version.
-For this private GitHub repository, select **Connect private updates** and enter
-a fine-grained token with read-only Contents access to the repository. The app
-saves it in a private file named
-`lotus456/github-token` under their user configuration directory (Linux:
-`~/.config` by default, Windows: `%APPDATA%`, macOS:
-`~/Library/Application Support`). Protect the file so only your account can
-read it. The updater does not use a shared credential embedded in the app.
+The updater can download public releases anonymously.
 
 Choose **Save and restart** to reopen the workbook in the new version, or
 **Restart later** to finish this session. The normal shortcut picks up the
