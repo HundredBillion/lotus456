@@ -268,6 +268,14 @@ impl App {
     /// its scripts are loaded (PreClose can keep it open; see
     /// [`Session::begin_close`]).
     fn close_then(&mut self, a: AfterClose) {
+        if self.s.running.is_some() {
+            self.message = Some("Finish or stop the macro before closing the workbook.".into());
+            return;
+        }
+        if let Err(e) = self.s.commit() {
+            self.message = Some(e);
+            return;
+        }
         if self.s.begin_close() {
             self.after_close = Some(a);
         } else {
@@ -1690,16 +1698,12 @@ impl eframe::App for App {
             self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            // The file's close events first (they may keep it open, or
-            // ask about saving themselves), then the usual question.
-            if confirming_restart || self.after_close.is_some() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            } else if self.s.begin_close() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.after_close = Some(AfterClose::Exit);
-            } else if self.s.dirty {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.confirm_close = Some(AfterClose::Exit);
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.confirm_close.is_none()
+                && self.confirm_loss.is_none()
+                && self.after_close.is_none()
+            {
+                self.close_then(AfterClose::Exit);
             }
         }
 
@@ -2119,6 +2123,19 @@ fn key_name(k: Key) -> Option<&'static str> {
 #[cfg(test)]
 mod close_tests {
     use super::*;
+
+    #[test]
+    fn new_and_exit_validate_pending_cell_edits() {
+        let mut app = App::new(None);
+        app.s.set_entry("+A1+".into());
+        app.close_then(AfterClose::Exit);
+        assert!(!app.exit_now);
+        assert_eq!(app.s.edit_line(), "+A1+");
+        app.s.set_entry("Sales".into());
+        app.close_then(AfterClose::New);
+        assert!(matches!(app.confirm_close, Some(AfterClose::New)));
+        assert!(app.s.dirty);
+    }
 
     #[test]
     fn dirty_workbook_survives_new_and_open_until_confirmed() {
