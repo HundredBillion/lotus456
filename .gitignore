@@ -1,0 +1,12 @@
+/target
+# Never commit 1-2-3 program files or sample worksheets.
+*.wk1
+*.wk3
+*.wk4
+*.wks
+*.123
+*.12m
+*.dll
+*.exe
+tools/wine/last.png
+__pycache__/

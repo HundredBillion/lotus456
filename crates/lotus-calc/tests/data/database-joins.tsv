@@ -1,0 +1,139 @@
+# Database @functions over the tables below, as 1-2-3 9.8 calculated them
+# under Wine (tools/wine/calc-probe.sh with this file's formulas).
+# Lines starting with = set up the sheet: =CELL value, =name NAME RANGE.
+# Then: formula<TAB>number|err<TAB>value.
+=C1 Item
+=D1 Qty
+=C2 apple
+=D2 1
+=C3 pear
+=D3 2
+=C4 apple
+=D4 3
+=C5 plum
+=D5 4
+=C6 kiwi
+=D6 5
+=F1 Item_Name
+=G1 Price
+=F2 apple
+=G2 10
+=F3 pear
+=G3 20
+=F4 plum
+=G4 30
+=name SALES C1..D6
+=name PRICE F1..G4
+=I1 Item
+=J1 Qty
+=I2 apple
+=J2 1
+=I3 pear
+=J3 2
+=I4 fig
+=J4 3
+=L1 Item
+=M1 Price
+=L2 apple
+=M2 5
+=L3 pear
+=M3 6
+=O1 Item_Name
+=P1 Price
+=O2 apple
+=P2 1
+=O3 apple
+=P3 2
+=O4 pear
+=P4 3
+=name SALES2 I1..J4
+=name PRICE2 L1..M3
+=name PRICED O1..P4
+=R1 Item
+=R2 apple
+=C7 Pear
+=D7 100
+=name SALESX C1..D7
+@DSUM(SALES;PRICE;"Price";Qty>0#AND#Price>15)	err
+@DSUM(SALES;PRICE;SALES2;"Price";SALES.Item=PRICE.Item_Name)	number	210.0
+@DSUM(SALES;PRICE;SALES2;"Price";SALES.Item=PRICE.Item_Name#AND#SALES2.Qty>2)	number	70.0
+@DSUM(SALES;PRICE;SALES2;"Price";SALES.Item=PRICE.Item_Name#AND#PRICE.Item_Name=SALES2.Item)	number	40.0
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#AND#SALES.Item="APPLE")	number	20.0
+@DSUM(SALES;PRICE;"PRICE.Price";SALES.Item=PRICE.Item_Name)	number	70.0
+@DSUM(SALES;PRICE;"price.price";sales.item=price.item_name)	number	70.0
+@DSUM(SALES;PRICE;"SALES2.Qty";SALES.Item=PRICE.Item_Name)	err
+@DCOUNT(SALES;PRICE;"Item";SALES.Item=PRICE.Item_Name)	number	4.0
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#AND#Item="p*")	number	0.0
+@DSUM(SALES;PRICE;"Price";SALES.Qty=1#OR#PRICE.Price=10)	number	100.0
+@DSUM(SALES;PRICE;"Price";1)	err
+@DSUM(SALES;"Qty";SALES.Qty>2#AND#Qty<5)	number	7.0
+@DSUM(SALES;"SALES.Qty";Qty>2)	number	12.0
+@DSUM(SALES;PRICE;"Price";R1..R2)	number	120.0
+@DSUM(SALES2;PRICE2;"Price";SALES2.Item=PRICE2.Item)	number	11.0
+@DCOUNT(SALES2;PRICE2;"Item";SALES2.Item=PRICE2.Item)	err
+@DSUM(SALES2;PRICE2;"Qty";SALES2.Item=PRICE2.Item)	number	3.0
+@DCOUNT(SALES2;PRICE2;"SALES2.Item";SALES2.Item=PRICE2.Item)	number	2.0
+@DSUM(SALES;PRICE;0;SALES.Item=PRICE.Item_Name)	err
+@DSUM(SALES;PRICE;1;SALES.Item=PRICE.Item_Name)	err
+@DSUM(SALES;PRICE;3;SALES.Item=PRICE.Item_Name)	err
+@DSUM(SALES;PRICE;4;SALES.Item=PRICE.Item_Name)	err
+@DSUM(PRICE;SALES;"Price";SALES.Item=PRICE.Item_Name)	number	70.0
+@DSUM(PRICE;SALES;1;SALES.Item=PRICE.Item_Name)	err
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#OR#Qty>4)	number	130.0
+@DSUM(SALES;PRICE;"Price";SALES.Qty*10<PRICE.Price)	number	80.0
+@DCOUNT(SALES;PRICE;"Price";SALES.Qty*10<PRICE.Price)	number	3.0
+@DAVG(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name)	number	17.5
+@DGET(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#AND#Qty=4)	number	30.0
+@DMAX(SALES;PRICE;"Qty";SALES.Item=PRICE.Item_Name)	number	4.0
+@DSUM(SALES;PRICED;"Price";SALES.Item=PRICED.Item_Name)	number	9.0
+@DSUM(SALES;PRICED;"Qty";SALES.Item=PRICED.Item_Name)	number	10.0
+@DSUM(SALES;"Qty";SALES.Qty>2)	number	12.0
+@DSUM(SALES;PRICE;"Price";Item=Item_Name)	number	70.0
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#AND#PRICE.Price>15)	number	50.0
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#AND#SALES2.Qty>0)	err
+@DSUM(SALES;PRICE;SALES2;"Price";SALES.Item=PRICE.Item_Name#AND#SALES.Item=SALES2.Item)	number	40.0
+@DSUM(SALES;"Qty";PRICE.Price>0)	err
+@DSUM(SALES;"Qty";Qty>0)	number	15.0
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name)	number	70.0
+@DSUM(SALES;PRICE;"Qty";SALES.Item=PRICE.Item_Name)	number	10.0
+@DCOUNT(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name)	number	4.0
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#AND#Qty>2)	number	40.0
+@DSUM(SALES;PRICE;"Price")	err
+@DSUM(SALES;PRICE;"Price";Price>15)	err
+@DSUM(SALES;PRICE;"Price";SALES.Qty+PRICE.Price>25)	number	150.0
+@DSUM(SALES;PRICE;"Price";SALES.Qty>0#AND#PRICE.Price>15)	number	250.0
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#AND#SALES.Item="p*")	number	0.0
+@DSUM(SALES;PRICE;"Price";Qty=1#OR#Price=10)	err
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#OR#SALES.Qty>4)	number	130.0
+@DSUM(SALES;PRICE;"Price";PRICE.Price>SALES.Qty*10)	number	80.0
+@DSUM(SALES;PRICE;"Price";SALES.Qty+0<PRICE.Price/10)	number	80.0
+@DSUM(SALES;PRICE;"Price";@IF(SALES.Qty>3;PRICE.Price;0)>15)	number	100.0
+@DSUM(SALES;"Qty";Item="p*")	number	0.0
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#AND#SALES.Qty<>1#AND#PRICE.Price<>30)	number	30.0
+@DSUM(SALES;PRICE;"Price";PRICE.Price+SALES.Qty>25)	number	150.0
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#AND#Item="pear")	number	20.0
+@DSUM(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name#AND#@LEFT(SALES.Item;1)="p")	number	50.0
+@DSUM(SALES;PRICE;"Price";SALES.Qty>0#AND#1)	err
+@DSUM(SALESX;"Qty";Item="p*")	number	0.0
+@DSUM(SALESX;"Qty";Item="P*")	number	0.0
+@DSUM(SALESX;"Qty";Item="pe?r")	number	0.0
+@DSUM(SALESX;"Qty";Item="PEAR")	number	102.0
+@DSUM(SALESX;"Qty";Item="pear")	number	102.0
+@DSUM(SALESX;"Qty";Item<>"p*")	number	115.0
+@DSUM(SALESX;"Qty";Item="*")	number	0.0
+@DSUM(SALESX;"Qty";"p*"=Item)	number	0.0
+@DSUM(SALESX;"Qty";Item="a*"#OR#Item="k*")	number	0.0
+@DSUM(SALESX;"Qty";@LEFT(Item;1)="p")	number	106.0
+@DSUM(SALESX;PRICE;"Qty";SALESX.Item=PRICE.Item_Name#AND#SALESX.Item="P*")	number	0.0
+@DAVG(SALES;"Qty";Item="zz")	err
+@DMAX(SALES;"Qty";Item="zz")	err
+@DMIN(SALES;"Qty";Item="zz")	err
+@DSTD(SALES;"Qty";Item="zz")	err
+@DVARS(SALES;"Qty";Item="zz")	err
+@DGET(SALES;"Qty";Item="zz")	err
+@DCOUNT(SALES;"Qty";Item="zz")	number	0.0
+@DSUM(SALES;"Qty";Item="zz")	number	0.0
+@DGET(SALES;PRICED;"Price";SALES.Item=PRICED.Item_Name#AND#SALES.Item="pear")	number	3.0
+@DGET(SALES;PRICED;"Price";SALES.Item=PRICED.Item_Name#AND#SALES.Qty=1)	err
+@DVARS(SALES;PRICE;"Price";SALES.Item=PRICE.Item_Name)	number	91.66666666666667
+@DSUM(SALES;PRICE;"Nope";SALES.Item=PRICE.Item_Name)	err

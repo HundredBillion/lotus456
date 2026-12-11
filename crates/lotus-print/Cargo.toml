@@ -1,0 +1,15 @@
+[package]
+name = "lotus-print"
+description = "Printing Lotus 1-2-3 worksheets: page layout and PDF"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lotus-file.workspace = true
+lotus-calc.workspace = true
+pdf-writer = "0.12.1"
+ttf-parser = "0.25.1"
+miniz_oxide = "0.8.9"

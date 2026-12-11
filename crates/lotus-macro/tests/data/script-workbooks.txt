@@ -1,0 +1,85 @@
+#### w1
+Sub MakeTable
+  Dim i As Integer
+  [A1].Contents = "Item"
+  [B1].Contents = "Square"
+  For i = 1 To 5
+    [A1].Cell(i, 0).Contents = Str(i)
+    [A1].Cell(i, 1).Contents = "+A" & (i + 1) & "^2"
+  Next
+  [A7].Contents = "Total"
+  [B7].Contents = "@SUM(B2..B6)"
+End Sub
+Sub Doubler
+  Dim v As Variant, r As Integer
+  v = [B2..B6].Value
+  For r = LBound(v, 1) To UBound(v, 1)
+    v(r, 1) = v(r, 1) * 2
+  Next
+  [C2..C6].Value = v
+End Sub
+==== probe
+MakeTable
+Doubler
+CurrentDocument.SaveAs "C:\probe\scripted.123"
+Print #1, "saved"
+==== out
+ERR 3000 Invalid cell address
+
+The cell address you specified is not in the current Cells collection.
+saved
+==== cells
+A:A1	label	'Item
+A:B1	label	'Square
+A:C2	number	0
+A:C3	number	0
+A:C4	number	0
+A:C5	number	0
+A:C6	number	0
+#### w2
+Sub MakeTable
+  Dim i As Integer
+  [A1].Contents = "Item"
+  [B1].Contents = "Square"
+  For i = 1 To 5
+    [A1..B7].Cell(i, 0).Contents = Str(i)
+    [A1..B7].Cell(i, 1).Contents = "+A" & (i + 1) & "^2"
+  Next
+  [A7].Contents = "Total"
+  [B7].Contents = "@SUM(B2..B6)"
+End Sub
+Sub Doubler
+  Dim v As Variant, r As Integer
+  v = [B2..B6].Value
+  For r = LBound(v, 1) To UBound(v, 1)
+    v(r, 1) = v(r, 1) * 2
+  Next
+  [C2..C6].Value = v
+End Sub
+==== probe
+MakeTable
+Doubler
+CurrentDocument.SaveAs "C:\probe\scripted.123"
+Print #1, "saved"
+==== out
+saved
+==== cells
+A:A1	label	'Item
+A:B1	label	'Square
+A:A2	label	' 1
+A:B2	formula	+A2^2  = 0
+A:C2	number	0
+A:A3	label	' 2
+A:B3	formula	+A3^2  = 0
+A:C3	number	0
+A:A4	label	' 3
+A:B4	formula	+A4^2  = 0
+A:C4	number	0
+A:A5	label	' 4
+A:B5	formula	+A5^2  = 0
+A:C5	number	0
+A:A6	label	' 5
+A:B6	formula	+A6^2  = 0
+A:C6	number	0
+A:A7	label	'Total
+A:B7	formula	+@SUM(B2..B6)  = 0

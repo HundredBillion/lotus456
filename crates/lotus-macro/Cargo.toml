@@ -1,0 +1,15 @@
+[package]
+name = "lotus-macro"
+description = "Runs Lotus 1-2-3 keystroke macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lotus-file.workspace = true
+lotus-calc.workspace = true
+lotus-print.workspace = true
+lotus-script.workspace = true
+thiserror = "2"

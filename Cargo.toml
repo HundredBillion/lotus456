@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/lotus-file", "crates/lotus-calc", "crates/lotus-macro", "crates/lotus-print", "crates/lotus-script", "crates/l456", "crates/lotus456"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/HundredBillion/lotus456"
+rust-version = "1.80"
+
+[workspace.dependencies]
+lotus-file = { path = "crates/lotus-file" }
+lotus-calc = { path = "crates/lotus-calc" }
+lotus-macro = { path = "crates/lotus-macro" }
+lotus-print = { path = "crates/lotus-print" }
+lotus-script = { path = "crates/lotus-script" }
+
+# Dependencies (eframe, wgpu, ...) are large with debug info; this keeps
+# a debug build of the whole workspace to about 2 GB.
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = "symbols"

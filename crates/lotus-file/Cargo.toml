@@ -1,0 +1,12 @@
+[package]
+name = "lotus-file"
+description = "Reader and writer for Lotus 1-2-3 worksheet files (.wk1, .wk3, .wk4, .123)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror = "2"
+encoding_rs = "0.8"

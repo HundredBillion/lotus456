@@ -1,0 +1,10 @@
+[package]
+name = "lotus-script"
+description = "A LotusScript interpreter, as in Lotus 1-2-3 9.8 and SmartSuite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]

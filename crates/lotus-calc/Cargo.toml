@@ -1,0 +1,15 @@
+[package]
+name = "lotus-calc"
+description = "Calculation engine for Lotus 1-2-3 workbooks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lotus-file.workspace = true
+thiserror = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

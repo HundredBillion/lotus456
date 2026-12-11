@@ -1,0 +1,152 @@
+name: Release
+
+# Pushing a v* tag builds the command-line tool (l456) and the desktop
+# app (lotus456) on Windows, macOS and Linux (x86-64 and ARM), and on
+# Windows an installer (Lotus456-Setup-VERSION.exe). It attaches them to a
+# draft GitHub release, to be checked and published by hand, and, when the
+# repository variables DOWNLOADS_BUCKET and DOWNLOADS_ROLE_ARN are set,
+# copies them to that S3 bucket under lotus456/, where the LAS staff admin
+# offers them (lotus456/latest.json names the newest). Pull requests that
+# change the workflow or the installer run the builds only, so packaging
+# breaks show up before a tag does.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "installer/**", ".cargo/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          # Both Macs build on GitHub's Intel machines: its Apple-silicon pool
+          # (macos-latest) is often too busy to take the job at all. Rust
+          # cross-compiles the Apple-silicon version there.
+          - os: macos-15-intel
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build desktop and command-line tools
+        env:
+          LOTUS456_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          LOTUS456_RELEASE_TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }} -p l456 -p lotus456
+      - name: Package
+        shell: bash
+        run: |
+          name="lotus456-${GITHUB_REF_NAME//\//-}-${{ matrix.target }}"
+          mkdir "$name"
+          bin="target/${{ matrix.target }}/release"
+          ext=""
+          [[ "${{ runner.os }}" == "Windows" ]] && ext=".exe"
+          cp "$bin/lotus456$ext" "lotus456-desktop-${{ matrix.target }}$ext"
+          cp "$bin/l456$ext" "$bin/lotus456$ext" README.md LICENSE-0BSD LICENSE-MIT LICENSE-APACHE "$name/"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            7z a "$name.zip" "$name" >/dev/null
+            echo "ASSET=$name.zip" >> "$GITHUB_ENV"
+          else
+            tar czf "$name.tar.gz" "$name"
+            echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
+          fi
+      - name: Installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0"
+          fi
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          if [[ ! -x "$iscc" ]]; then
+            choco install innosetup --no-progress -y >/dev/null
+          fi
+          src="$(cygpath -w "$PWD/${ASSET%.zip}")"
+          # Git's bash rewrites arguments starting with / as paths; ISCC's
+          # /D and /Q options must reach it as written.
+          MSYS2_ARG_CONV_EXCL='*' "$iscc" /Q "/DAppVersion=$version" "/DSourceDir=$src" "/DOutputDir=$(cygpath -w "$PWD")" installer/lotus456.iss
+          echo "INSTALLER=Lotus456-Setup-$version.exe" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            lotus456-desktop-${{ matrix.target }}*
+            ${{ env.ASSET }}
+            ${{ env.INSTALLER }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * \
+            --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Lotus 456 $GITHUB_REF_NAME" \
+            --notes "Release notes to come."
+      - name: AWS credentials for the downloads bucket
+        if: vars.DOWNLOADS_BUCKET != '' && vars.DOWNLOADS_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DOWNLOADS_ROLE_ARN }}
+          aws-region: us-east-2
+      - name: Copy the downloads to S3
+        if: vars.DOWNLOADS_BUCKET != '' && vars.DOWNLOADS_ROLE_ARN != ''
+        env:
+          BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
+        run: |
+          cd dist
+          version="${GITHUB_REF_NAME#v}"
+          prefix="lotus456/$GITHUB_REF_NAME"
+          aws s3 cp . "s3://$BUCKET/$prefix/" --recursive --only-show-errors
+          # latest.json: what the LAS admin's download page offers.
+          python3 - "$GITHUB_REF_NAME" "$version" "$prefix" > latest.json <<'PY'
+          import json, os, sys
+          tag, version, prefix = sys.argv[1:]
+          names = {
+              "windows-installer": f"Lotus456-Setup-{version}.exe",
+              "windows-zip": f"lotus456-{tag}-x86_64-pc-windows-msvc.zip",
+              "mac-arm": f"lotus456-{tag}-aarch64-apple-darwin.tar.gz",
+              "mac-intel": f"lotus456-{tag}-x86_64-apple-darwin.tar.gz",
+              "linux-x86": f"lotus456-{tag}-x86_64-unknown-linux-gnu.tar.gz",
+              "linux-arm": f"lotus456-{tag}-aarch64-unknown-linux-gnu.tar.gz",
+          }
+          files = {
+              k: {"key": f"{prefix}/{n}", "name": n, "size": os.path.getsize(n)}
+              for k, n in names.items()
+              if os.path.exists(n)
+          }
+          json.dump({"version": version, "tag": tag, "files": files}, sys.stdout, indent=2)
+          PY
+          aws s3 cp latest.json "s3://$BUCKET/lotus456/latest.json" \
+            --content-type application/json --cache-control no-cache --only-show-errors

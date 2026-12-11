@@ -1,0 +1,15 @@
+[package]
+name = "l456"
+description = "Lotus 456 command-line tool: inspect and convert 1-2-3 files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lotus-file.workspace = true
+lotus-calc.workspace = true
+lotus-macro.workspace = true
+lotus-print.workspace = true
+lotus-script.workspace = true

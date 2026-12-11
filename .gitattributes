@@ -1,0 +1,2 @@
+# Test data is compared byte for byte: keep it as committed (no CRLF on Windows).
+crates/**/tests/data/** -text

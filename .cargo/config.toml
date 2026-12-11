@@ -1,0 +1,5 @@
+# Put Microsoft's C runtime inside the Windows programs, so that they run
+# on a computer without the Visual C++ Redistributable (a fresh Windows
+# install) instead of failing for want of VCRUNTIME140.dll.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
