@@ -147,14 +147,24 @@ impl<H: Host> Runner<'_, H> {
                         .number_arg(args, 1, key)?
                         .map_or(b.rows(), |n| n as u32);
                     self.wb
-                        .insert_rows(sheets(b), b.start.row, n.min(65535) as u16)
+                        .insert_rows(
+                            sheets(b),
+                            b.start.row,
+                            u16::try_from(n)
+                                .map_err(|_| edit_err(lotus_file::EditError::OffSheet))?,
+                        )
                         .map_err(edit_err)?;
                 } else {
                     let n = self
                         .number_arg(args, 1, key)?
                         .map_or(b.cols(), |n| n as u32);
                     self.wb
-                        .insert_cols(sheets(b), b.start.col, n.min(255) as u8)
+                        .insert_cols(
+                            sheets(b),
+                            b.start.col,
+                            u8::try_from(n)
+                                .map_err(|_| edit_err(lotus_file::EditError::OffSheet))?,
+                        )
                         .map_err(edit_err)?;
                 }
             }
@@ -171,9 +181,9 @@ impl<H: Host> Runner<'_, H> {
                     )));
                 }
                 if key == "DELETE-ROWS" {
-                    self.wb.delete_rows(sheets(b), b.start.row, b.rows() as u16);
+                    self.wb.delete_selected_rows(b);
                 } else {
-                    self.wb.delete_cols(sheets(b), b.start.col, b.cols() as u8);
+                    self.wb.delete_selected_cols(b);
                 }
             }
             "INSERT-SHEETS" => {

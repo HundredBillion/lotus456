@@ -1228,13 +1228,23 @@ impl<H: Host> Runner<'_, H> {
             A::InsertCols => {
                 let b = range(0);
                 self.wb
-                    .insert_cols(sheets(b), b.start.col, b.cols() as u8)
+                    .insert_cols(
+                        sheets(b),
+                        b.start.col,
+                        u8::try_from(b.cols())
+                            .map_err(|_| edit_err(lotus_file::EditError::OffSheet))?,
+                    )
                     .map_err(edit_err)?
             }
             A::InsertRows => {
                 let b = range(0);
                 self.wb
-                    .insert_rows(sheets(b), b.start.row, b.rows() as u16)
+                    .insert_rows(
+                        sheets(b),
+                        b.start.row,
+                        u16::try_from(b.rows())
+                            .map_err(|_| edit_err(lotus_file::EditError::OffSheet))?,
+                    )
                     .map_err(edit_err)?
             }
             A::InsertSheets(after) => {
@@ -1255,11 +1265,11 @@ impl<H: Host> Runner<'_, H> {
             }
             A::DeleteCols => {
                 let b = range(0);
-                self.wb.delete_cols(sheets(b), b.start.col, b.cols() as u8);
+                self.wb.delete_selected_cols(b);
             }
             A::DeleteRows => {
                 let b = range(0);
-                self.wb.delete_rows(sheets(b), b.start.row, b.rows() as u16);
+                self.wb.delete_selected_rows(b);
             }
             A::DeleteSheets => {
                 let b = range(0);

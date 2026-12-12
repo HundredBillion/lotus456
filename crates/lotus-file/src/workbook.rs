@@ -310,13 +310,17 @@ impl<T: Clone> Ranges<T> {
 
     /// Delete rows `at..at + n`.
     pub fn delete_rows(&mut self, at: u16, n: u16) {
-        let end = at as u32 + n as u32; // first row after the deletion
+        self.delete_rows_count(at, u32::from(n));
+    }
+
+    pub(crate) fn delete_rows_count(&mut self, at: u16, n: u32) {
+        let end = at as u32 + n; // first row after the deletion
         self.map_rows(|f, l| {
             let keep = |r: u16| -> u16 {
                 if (r as u32) < at as u32 {
                     r
                 } else {
-                    (r as u32 - n as u32) as u16
+                    (r as u32 - n) as u16
                 }
             };
             let (f2, l2) = (f as u32, l as u32);
@@ -352,12 +356,16 @@ impl<T: Clone> Ranges<T> {
 
     /// Delete columns `at..at + n`.
     pub fn delete_cols(&mut self, at: u8, n: u8) {
+        self.delete_cols_count(at, u32::from(n));
+    }
+
+    pub(crate) fn delete_cols_count(&mut self, at: u8, n: u32) {
         let old = std::mem::take(&mut self.cols);
         for (c, rows) in old {
             if c < at {
                 self.cols.insert(c, rows);
-            } else if c as u32 >= at as u32 + n as u32 {
-                self.cols.insert(c - n, rows);
+            } else if c as u32 >= at as u32 + n {
+                self.cols.insert((u32::from(c) - n) as u8, rows);
             }
         }
     }

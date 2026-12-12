@@ -125,9 +125,9 @@ fn rewrite(e: &Expr, f: &dyn Fn(Address) -> Point) -> Expr {
 #[derive(Debug, Clone, Copy)]
 enum Lines {
     InsertRows(u16, u16),
-    DeleteRows(u16, u16),
+    DeleteRows(u16, u32),
     InsertCols(u8, u8),
-    DeleteCols(u8, u8),
+    DeleteCols(u8, u32),
 }
 
 /// A frame edge at `v` when the strip `a..b` is deleted.
@@ -535,14 +535,22 @@ impl Workbook {
 
     /// Delete rows `at..at + n` in sheets `sheets`.
     pub fn delete_rows(&mut self, sheets: (u8, u8), at: u16, n: u16) {
+        self.delete_rows_count(sheets, at, u32::from(n));
+    }
+
+    pub fn delete_selected_rows(&mut self, b: Block) {
+        self.delete_rows_count((b.start.sheet, b.end.sheet), b.start.row, b.rows());
+    }
+
+    fn delete_rows_count(&mut self, sheets: (u8, u8), at: u16, n: u32) {
         self.move_with_lines(sheets, Lines::DeleteRows(at, n));
-        let after = at as u32 + n as u32;
+        let after = at as u32 + n;
         let on = |a: Address| (sheets.0..=sheets.1).contains(&a.sheet);
         self.rewrite_refs(&|a| {
             if !on(a) || a.row < at {
                 Point::Keep(a)
             } else if a.row as u32 >= after {
-                Point::Keep(Address::new(a.sheet, a.col, a.row - n))
+                Point::Keep(Address::new(a.sheet, a.col, (u32::from(a.row) - n) as u16))
             } else {
                 Point::Gone {
                     as_start: Some(Address::new(a.sheet, a.col, at)),
@@ -558,10 +566,22 @@ impl Workbook {
             sheet.cells = cells
                 .into_iter()
                 .filter(|((r, _), _)| *r < at || *r as u32 >= after)
-                .map(|((r, c), v)| ((if r >= at { r - n } else { r }, c), v))
+                .map(|((r, c), v)| {
+                    (
+                        (
+                            if r >= at {
+                                (u32::from(r) - n) as u16
+                            } else {
+                                r
+                            },
+                            c,
+                        ),
+                        v,
+                    )
+                })
                 .collect();
-            sheet.formats.delete_rows(at, n);
-            sheet.styles.delete_rows(at, n);
+            sheet.formats.delete_rows_count(at, n);
+            sheet.styles.delete_rows_count(at, n);
         }
     }
 
@@ -601,14 +621,22 @@ impl Workbook {
 
     /// Delete columns `at..at + n` in sheets `sheets`.
     pub fn delete_cols(&mut self, sheets: (u8, u8), at: u8, n: u8) {
+        self.delete_cols_count(sheets, at, u32::from(n));
+    }
+
+    pub fn delete_selected_cols(&mut self, b: Block) {
+        self.delete_cols_count((b.start.sheet, b.end.sheet), b.start.col, b.cols());
+    }
+
+    fn delete_cols_count(&mut self, sheets: (u8, u8), at: u8, n: u32) {
         self.move_with_lines(sheets, Lines::DeleteCols(at, n));
-        let after = at as u32 + n as u32;
+        let after = at as u32 + n;
         let on = |a: Address| (sheets.0..=sheets.1).contains(&a.sheet);
         self.rewrite_refs(&|a| {
             if !on(a) || a.col < at {
                 Point::Keep(a)
             } else if a.col as u32 >= after {
-                Point::Keep(Address::new(a.sheet, a.col - n, a.row))
+                Point::Keep(Address::new(a.sheet, (u32::from(a.col) - n) as u8, a.row))
             } else {
                 Point::Gone {
                     as_start: Some(Address::new(a.sheet, at, a.row)),
@@ -624,17 +652,12 @@ impl Workbook {
             sheet.cells = cells
                 .into_iter()
                 .filter(|((_, c), _)| *c < at || *c as u32 >= after)
-                .map(|((r, c), v)| ((r, if c >= at { c - n } else { c }), v))
+                .map(|((r, c), v)| ((r, if c >= at { (u32::from(c) - n) as u8 } else { c }), v))
                 .collect();
-            sheet.formats.delete_cols(at, n);
-            sheet.styles.delete_cols(at, n);
-            shift_keys(&mut sheet.col_widths, at, -(n as i32), Some(after as u8));
-            shift_keys(
-                &mut sheet.col_widths_twips,
-                at,
-                -(n as i32),
-                Some(after as u8),
-            );
+            sheet.formats.delete_cols_count(at, n);
+            sheet.styles.delete_cols_count(at, n);
+            shift_keys(&mut sheet.col_widths, at, -(n as i32), Some(after));
+            shift_keys(&mut sheet.col_widths_twips, at, -(n as i32), Some(after));
         }
     }
 
@@ -744,12 +767,12 @@ impl Workbook {
                         r.insert_rows(a, n)
                     }
                     (3, _, Lines::DeleteRows(a, n)) | (2, 0x296, Lines::DeleteRows(a, n)) => {
-                        r.delete_rows(a, n)
+                        r.delete_rows_count(a, n)
                     }
                     (3, _, Lines::InsertCols(a, n)) => r.insert_cols(a, n),
-                    (3, _, Lines::DeleteCols(a, n)) => r.delete_cols(a, n),
+                    (3, _, Lines::DeleteCols(a, n)) => r.delete_cols_count(a, n),
                     (2, 0x295, Lines::InsertCols(a, n)) => r.insert_rows(a as u16, n as u16),
-                    (2, 0x295, Lines::DeleteCols(a, n)) => r.delete_rows(a as u16, n as u16),
+                    (2, 0x295, Lines::DeleteCols(a, n)) => r.delete_rows_count(a as u16, n),
                     _ => {}
                 }
             }
@@ -766,10 +789,11 @@ impl Workbook {
             }
             Lines::DeleteRows(at, n) => {
                 let a = self.row_top_twips(s, at);
-                let b = a
-                    + (at..at.saturating_add(n))
-                        .map(|r| self.row_height_twips(s, r))
-                        .sum::<u32>();
+                let b = a.saturating_add(
+                    (u32::from(at)..(u32::from(at) + n).min(u32::from(u16::MAX) + 1))
+                        .map(|r| self.row_height_twips(s, r as u16))
+                        .fold(0u32, u32::saturating_add),
+                );
                 (x, y.map(|v| squeeze(v, a, b)))
             }
             Lines::InsertCols(at, n) => {
@@ -783,10 +807,11 @@ impl Workbook {
             }
             Lines::DeleteCols(at, n) => {
                 let a = self.col_left_twips(s, at);
-                let b = a
-                    + (at..at.saturating_add(n))
-                        .map(|c| self.col_width_twips(s, c))
-                        .sum::<u32>();
+                let b = a.saturating_add(
+                    (u32::from(at)..(u32::from(at) + n).min(u32::from(u8::MAX) + 1))
+                        .map(|c| self.col_width_twips(s, c as u8))
+                        .fold(0u32, u32::saturating_add),
+                );
                 (x.map(|v| squeeze(v, a, b)), y)
             }
         };
@@ -847,12 +872,12 @@ impl Workbook {
 
 /// Shift map keys at or after `at` by `by`; with `drop_below`, keys in
 /// `at..drop_below` are removed first (deleted columns).
-fn shift_keys<V>(m: &mut BTreeMap<u8, V>, at: u8, by: i32, drop_below: Option<u8>) {
+fn shift_keys<V>(m: &mut BTreeMap<u8, V>, at: u8, by: i32, drop_below: Option<u32>) {
     let old = std::mem::take(m);
     for (k, v) in old {
         if k < at {
             m.insert(k, v);
-        } else if drop_below.is_some_and(|d| k < d) {
+        } else if drop_below.is_some_and(|d| u32::from(k) < d) {
             continue;
         } else if let Ok(k2) = u8::try_from(k as i32 + by) {
             m.insert(k2, v);
@@ -942,6 +967,25 @@ mod tests {
         wb.delete_rows((0, 0), 0, 10);
         assert_eq!(text(&wb, "A:A1"), "@SUM(ERR)+ERR+ERR");
         assert!(wb.name("TOP").is_none());
+    }
+
+    #[test]
+    fn deleting_full_dimension_removes_names_formats_and_external_references() {
+        for rows in [true, false] {
+            let mut wb = Workbook::default();
+            let extent = Block::new(a("A:A1"), a("A:IV65536"));
+            wb.set_name("ALL", extent);
+            put(&mut wb, "B:A1", "+A:IV65536");
+            wb.sheet_mut(0).styles.assign(255, 0, u16::MAX, Some(1));
+            if rows {
+                wb.delete_selected_rows(extent);
+            } else {
+                wb.delete_selected_cols(extent);
+            }
+            assert_eq!(text(&wb, "B:A1"), "ERR");
+            assert!(wb.name("ALL").is_none());
+            assert!(wb.sheets[0].styles.column_runs(255).next().is_none());
+        }
     }
 
     #[test]

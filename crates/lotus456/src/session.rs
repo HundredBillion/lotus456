@@ -72,8 +72,8 @@ pub struct Session {
     pub menu: Option<lotus_macro::MenuView>,
     /// A message from the last menu command (an error, or a beep).
     pub menu_message: Option<String>,
-    /// `dirty` when the menu opened or a macro started.
-    dirty_before_menu: bool,
+    /// Workbook before the current Classic command, macro or script.
+    before_command: Option<Box<Workbook>>,
     /// A macro running on its own thread.
     pub running: Option<crate::macro_run::Running>,
     /// What the opened file has that Lotus 456 keeps only by saving it as
@@ -223,7 +223,7 @@ impl Session {
             keyboard: lotus_macro::Keyboard::new(None),
             menu: None,
             menu_message: None,
-            dirty_before_menu: false,
+            before_command: None,
             running: None,
             script_menus: Default::default(),
             also_selected: Vec::new(),
@@ -369,6 +369,9 @@ impl Session {
     }
 
     fn record(&mut self, entry: UndoEntry) {
+        if self.in_menu() {
+            self.before_command = None;
+        }
         self.repaint_cache.clear();
         self.undo.push(entry);
         if self.undo.len() > 100 {
@@ -378,9 +381,20 @@ impl Session {
         self.dirty = true;
     }
 
+    fn finish_command(&mut self) {
+        if let Some(previous) = self.before_command.take() {
+            if *previous != self.wb {
+                self.record(UndoEntry::Workbook(previous));
+            }
+        }
+    }
+
     pub fn undo(&mut self) {
         self.mode = Mode::Ready;
         if let Some(wb) = self.undo.pop() {
+            if self.in_menu() {
+                self.before_command = None;
+            }
             self.repaint_cache.clear();
             self.redo.push(wb.swap(&mut self.wb));
             self.dirty = true;
@@ -390,6 +404,9 @@ impl Session {
 
     pub fn redo(&mut self) {
         if let Some(wb) = self.redo.pop() {
+            if self.in_menu() {
+                self.before_command = None;
+            }
             self.repaint_cache.clear();
             self.undo.push(wb.swap(&mut self.wb));
             self.dirty = true;
@@ -492,8 +509,6 @@ impl Session {
     /// `/`: open 1-2-3's Classic menu.
     pub fn open_menu(&mut self) {
         self.anchor = None;
-        self.dirty_before_menu = self.dirty;
-        self.checkpoint();
         self.keyboard.open_menu(self.pointer);
         self.menu_keys("");
     }
@@ -542,8 +557,7 @@ impl Session {
             .ok_or_else(|| format!("No macro named {name}"))?;
         self.mode = Mode::Ready;
         self.anchor = None;
-        self.dirty_before_menu = self.dirty;
-        self.checkpoint();
+        self.before_command = Some(Box::new(self.wb.clone()));
         let host = self.host();
         let mut kb = lotus_macro::Keyboard::new(
             self.path
@@ -682,8 +696,7 @@ impl Session {
         }
         self.mode = Mode::Ready;
         self.anchor = None;
-        self.dirty_before_menu = self.dirty;
-        self.checkpoint();
+        self.before_command = Some(Box::new(self.wb.clone()));
         let host = self.host();
         let file_name = self.path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let mut kb = lotus_macro::Keyboard::new(
@@ -698,8 +711,7 @@ impl Session {
             wb: self.wb.clone(),
             pointer: self.pointer,
             selection: (sel.start != sel.end).then_some(sel),
-            // As it was before this run's undo step marked it changed.
-            changed: self.dirty_before_menu,
+            changed: self.dirty,
             polls: self
                 .polls
                 .iter()
@@ -802,11 +814,7 @@ impl Session {
                             self.path = Some(host.path(n));
                         }
                     }
-                    if matches!(self.undo.last(), Some(UndoEntry::Workbook(previous)) if **previous == self.wb)
-                    {
-                        self.undo.pop();
-                        self.dirty = self.dirty_before_menu;
-                    }
+                    self.finish_command();
                     if let Some(changed) = saved {
                         // Document.Save wrote the file (Auto-Save's Poll1).
                         self.dirty = changed;
@@ -838,6 +846,8 @@ impl Session {
 
     /// Keys for the open menu, in macro notation (`r`, `~`, `{DOWN}`).
     pub fn menu_keys(&mut self, keys: &str) {
+        self.before_command
+            .get_or_insert_with(|| Box::new(self.wb.clone()));
         let mut host = self.host();
         // A file whose scripts have run gets its PreClose before File
         // Retrieve replaces it, as in 1-2-3.
@@ -867,11 +877,8 @@ impl Session {
             }
         }
         // A menu left without changing anything is no undo step.
-        if !self.keyboard.in_menu()
-            && matches!(self.undo.last(), Some(UndoEntry::Workbook(previous)) if **previous == self.wb)
-        {
-            self.undo.pop();
-            self.dirty = self.dirty_before_menu;
+        if !self.keyboard.in_menu() {
+            self.finish_command();
         }
         self.clamp_pointer();
         if let Some(name) = host.held.take() {
@@ -1242,32 +1249,36 @@ impl Session {
 
     pub fn insert_rows(&mut self) -> Result<(), String> {
         let b = self.selection();
-        self.checkpoint();
+        let n = u16::try_from(b.rows()).map_err(|_| lotus_file::EditError::OffSheet.to_string())?;
+        let previous = Box::new(self.wb.clone());
         self.wb
-            .insert_rows((b.start.sheet, b.end.sheet), b.start.row, b.rows() as u16)
-            .map_err(|e| e.to_string())
+            .insert_rows((b.start.sheet, b.end.sheet), b.start.row, n)
+            .map_err(|e| e.to_string())?;
+        self.record(UndoEntry::Workbook(previous));
+        Ok(())
     }
 
     pub fn delete_rows(&mut self) {
         let b = self.selection();
         self.checkpoint();
-        self.wb
-            .delete_rows((b.start.sheet, b.end.sheet), b.start.row, b.rows() as u16);
+        self.wb.delete_selected_rows(b);
     }
 
     pub fn insert_columns(&mut self) -> Result<(), String> {
         let b = self.selection();
-        self.checkpoint();
+        let n = u8::try_from(b.cols()).map_err(|_| lotus_file::EditError::OffSheet.to_string())?;
+        let previous = Box::new(self.wb.clone());
         self.wb
-            .insert_cols((b.start.sheet, b.end.sheet), b.start.col, b.cols() as u8)
-            .map_err(|e| e.to_string())
+            .insert_cols((b.start.sheet, b.end.sheet), b.start.col, n)
+            .map_err(|e| e.to_string())?;
+        self.record(UndoEntry::Workbook(previous));
+        Ok(())
     }
 
     pub fn delete_columns(&mut self) {
         let b = self.selection();
         self.checkpoint();
-        self.wb
-            .delete_cols((b.start.sheet, b.end.sheet), b.start.col, b.cols() as u8);
+        self.wb.delete_selected_cols(b);
     }
 
     // ------------------------------------------------------- moving --
@@ -1350,6 +1361,37 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn full_sheet_line_edits_preserve_extent_and_history() {
+        for rows in [true, false] {
+            let mut s = Session::default();
+            let first = Address::new(0, 0, 0);
+            let last = Address::new(1, u8::MAX, u16::MAX);
+            let other = Address::new(2, 0, 0);
+            for at in [first, last, other] {
+                s.wb.set(at, Cell::Number(42.0));
+            }
+            s.go(first, false);
+            s.go(last, true);
+            let result = if rows {
+                s.insert_rows()
+            } else {
+                s.insert_columns()
+            };
+            assert!(result.is_err());
+            assert!(!s.dirty && !s.can_undo());
+            if rows {
+                s.delete_rows();
+            } else {
+                s.delete_columns();
+            }
+            assert!(s.wb.get(first).is_none() && s.wb.get(last).is_none());
+            assert_eq!(s.wb.get(other), Some(&Cell::Number(42.0)));
+            s.undo();
+            assert_eq!(s.wb.get(last), Some(&Cell::Number(42.0)));
+        }
+    }
 
     #[test]
     fn sheet_limit_preserves_session_state() {
@@ -1687,6 +1729,13 @@ mod tests {
         s.open_menu();
         s.menu_keys("{ESC}");
         assert!(!s.in_menu() && !s.dirty);
+        s.redo();
+        assert_eq!(Engine::new(&s.wb).value(a("B3")), Value::Number(5.0));
+        s.open_menu();
+        s.undo();
+        s.menu_keys("{ESC}");
+        s.redo();
+        assert_eq!(Engine::new(&s.wb).value(a("B3")), Value::Number(5.0));
     }
 
     #[test]
