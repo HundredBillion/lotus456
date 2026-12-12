@@ -1215,13 +1215,20 @@ impl Session {
         self.chart = None;
     }
 
-    pub fn insert_sheet(&mut self) {
-        self.checkpoint();
-        let at = self.sheet() + 1;
-        if self.wb.insert_sheets(at, 1).is_ok() {
-            self.pointer = Address::new(at, 0, 0);
-            self.anchor = None;
+    pub fn insert_sheet(&mut self) -> Result<(), String> {
+        if self.sheet_count() >= 256 {
+            return Err("A workbook can contain at most 256 sheets".into());
         }
+        let at = self
+            .sheet()
+            .checked_add(1)
+            .ok_or("No room for another sheet")?;
+        let previous = Box::new(self.wb.clone());
+        self.wb.insert_sheets(at, 1).map_err(|e| e.to_string())?;
+        self.record(UndoEntry::Workbook(previous));
+        self.pointer = Address::new(at, 0, 0);
+        self.anchor = None;
+        Ok(())
     }
 
     pub fn delete_sheet(&mut self) {
@@ -1343,6 +1350,25 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sheet_limit_preserves_session_state() {
+        let mut s = Session::default();
+        s.wb.sheet_mut(254);
+        s.go_sheet(254).unwrap();
+        s.insert_sheet().unwrap();
+        assert_eq!(s.sheet(), 255);
+        s.dirty = false;
+        let before = s.undo.len();
+        for sheet in [255, 0] {
+            s.go_sheet(sheet).unwrap();
+            assert!(s.insert_sheet().is_err());
+            assert_eq!(
+                (s.sheet(), s.sheet_count(), s.undo.len(), s.dirty),
+                (sheet, 256, before, false)
+            );
+        }
+    }
 
     #[test]
     fn align_sparse_multisheet_selection_and_undo() {
@@ -2014,7 +2040,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Session::default();
         type_str(&mut s, "one");
-        s.insert_sheet();
+        s.insert_sheet().unwrap();
         assert_eq!(s.sheet(), 1);
         type_str(&mut s, "two");
         let saved = s.save(Some(&dir.join("book"))).unwrap();

@@ -1242,7 +1242,11 @@ impl<H: Host> Runner<'_, H> {
                 if !(1.0..=255.0).contains(&n) {
                     return Err(ErrorKind::cmd(&name, "enter 1 to 255 worksheets"));
                 }
-                let at = self.pointer.sheet + u8::from(after);
+                let at = self
+                    .pointer
+                    .sheet
+                    .checked_add(u8::from(after))
+                    .ok_or_else(|| ErrorKind::cmd(&name, "no room for another sheet"))?;
                 self.wb.insert_sheets(at, n as u8).map_err(edit_err)?;
                 if after {
                     // 1-2-3 moves to the first new sheet.

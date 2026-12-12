@@ -1008,7 +1008,8 @@ impl App {
             });
             ui.menu_button("Sheet", |ui| {
                 if ui.button("Insert Sheet").clicked() {
-                    self.s.insert_sheet();
+                    let result = self.s.insert_sheet();
+                    self.report(result);
                 }
                 if ui.button("Delete Sheet").clicked() {
                     self.s.delete_sheet();
@@ -1806,7 +1807,8 @@ impl eframe::App for App {
                     }
                 }
                 if ui.button("+").on_hover_text("Insert a sheet").clicked() {
-                    self.s.insert_sheet();
+                    let result = self.s.insert_sheet();
+                    self.report(result);
                 }
             });
         });
