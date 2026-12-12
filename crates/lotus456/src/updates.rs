@@ -358,7 +358,7 @@ fn save_token(path: &Path, token: &str) -> io::Result<()> {
 
 type GetRequest = ureq::RequestBuilder<ureq::typestate::WithoutBody>;
 
-fn request(path: &str, accept: &str) -> Result<GetRequest, String> {
+fn request(path: &str, accept: &str) -> Result<GetRequest, UpdateError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_global(Some(Duration::from_secs(180)))
@@ -372,22 +372,51 @@ fn request(path: &str, accept: &str) -> Result<GetRequest, String> {
                 let mut token = String::new();
                 file.take(513)
                     .read_to_string(&mut token)
-                    .map_err(|_| "Could not read update credential")?;
-                if token.len() > 512 {
-                    return Err("Invalid update credential".into());
+                    .map_err(|_| UpdateError::Credential)?;
+                if token.len() > 512
+                    || token.trim().is_empty()
+                    || !token
+                        .trim()
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    return Err(UpdateError::Credential);
                 }
                 req = req.header("Authorization", format!("Bearer {}", token.trim()));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("Could not read update credentials: {e}")),
+            Err(e) => return Err(format!("Could not read update credentials: {e}").into()),
         }
     }
     Ok(req)
 }
 
-fn send(req: GetRequest) -> Result<ureq::http::Response<ureq::Body>, String> {
-    req.call()
-        .map_err(|e| match e { ureq::Error::StatusCode(401 | 403 | 404) => "GitHub could not grant access to this private release. Check your token or retry later.".into(), other => format!("Update request failed: {other}") })
+#[derive(Debug)]
+enum UpdateError {
+    Credential,
+    Other(String),
+}
+
+impl From<String> for UpdateError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl UpdateError {
+    fn message(&self) -> &str {
+        match self {
+            Self::Credential => "Check the saved GitHub update credential.",
+            Self::Other(message) => message,
+        }
+    }
+}
+
+fn request_error(error: ureq::Error) -> UpdateError {
+    match error {
+        ureq::Error::StatusCode(401) => UpdateError::Credential,
+        other => UpdateError::Other(format!("Update request failed: {other}")),
+    }
 }
 
 #[derive(Default, Clone)]
@@ -397,12 +426,20 @@ struct ReleaseCheck {
 }
 
 impl ReleaseCheck {
-    fn refresh(self, mut req: GetRequest, current: &str, target: &str) -> Result<Self, String> {
+    fn refresh(
+        self,
+        mut req: GetRequest,
+        current: &str,
+        target: &str,
+    ) -> Result<Self, UpdateError> {
         use ureq::http::{header, StatusCode};
         if let Some(etag) = &self.etag {
             req = req.header(header::IF_NONE_MATCH, etag);
         }
-        let mut response = send(req)?;
+        let mut response = match req.call() {
+            Err(ureq::Error::StatusCode(404)) => return Ok(Self::default()),
+            other => other.map_err(request_error)?,
+        };
         if self.etag.is_some() && response.status() == StatusCode::NOT_MODIFIED {
             return Ok(self);
         }
@@ -419,20 +456,20 @@ impl ReleaseCheck {
     }
 }
 
-fn download(offer: &Offer) -> Result<(), String> {
+fn download(offer: &Offer) -> Result<(), UpdateError> {
     let req = request(
         &format!("releases/assets/{}", offer.id),
         "application/octet-stream",
     )?
     .header("Accept-Encoding", "identity");
-    let mut response = send(req)?;
+    let mut response = req.call().map_err(request_error)?;
     offer
         .stage(
             &directory().map_err(|e| e.to_string())?,
             response.body_mut().as_reader(),
         )
         .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| UpdateError::Other(e.to_string()))
 }
 
 enum State {
@@ -442,11 +479,12 @@ enum State {
 
 pub struct Updates {
     state: State,
-    worker: Option<std::sync::mpsc::Receiver<Result<State, String>>>,
+    worker: Option<std::sync::mpsc::Receiver<Result<State, UpdateError>>>,
     next_check: Instant,
-    error: Option<String>,
+    error: Option<UpdateError>,
     deferred: bool,
     token_input: Option<String>,
+    credential_message: Option<String>,
 }
 
 impl Default for Updates {
@@ -458,6 +496,7 @@ impl Default for Updates {
             error: None,
             deferred: false,
             token_input: None,
+            credential_message: None,
         }
     }
 }
@@ -466,7 +505,7 @@ impl Updates {
     fn run(
         &mut self,
         ctx: &egui::Context,
-        work: impl FnOnce() -> Result<State, String> + Send + 'static,
+        work: impl FnOnce() -> Result<State, UpdateError> + Send + 'static,
     ) {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -492,15 +531,16 @@ impl Updates {
                 if ui.button("Save and check").clicked() {
                     match token_path().and_then(|p| save_token(&p,input)) {
                         Ok(()) => { self.next_check = Instant::now(); self.error = None; close = true; }
-                        Err(e) => self.error = Some(e.to_string()),
+                        Err(e) => self.credential_message = Some(e.to_string()),
                     }
                 }
                 if ui.button("Cancel").clicked() {close = true;}
             });
-            if let Some(error) = &self.error {ui.label(error);}
+            if let Some(error) = &self.credential_message {ui.label(error);}
         });
         if close {
             self.token_input = None;
+            self.credential_message = None;
             ctx.request_repaint();
         }
         true
@@ -515,7 +555,9 @@ impl Updates {
             match rx.try_recv() {
                 Ok(Ok(state)) => self.state = state,
                 Ok(Err(e)) => self.error = Some(e),
-                Err(Disconnected) => self.error = Some("Update worker stopped".into()),
+                Err(Disconnected) => {
+                    self.error = Some(UpdateError::Other("Update worker stopped".into()))
+                }
                 Err(Empty) => {
                     if matches!(
                         self.state,
@@ -573,18 +615,19 @@ impl Updates {
             State::Installed => {}
         }
         if let Some(error) = &self.error {
-            if ui
-                .add_enabled(
-                    restart_allowed,
-                    egui::Button::new("Connect private updates…"),
-                )
-                .clicked()
+            if matches!(error, UpdateError::Credential)
+                && ui
+                    .add_enabled(
+                        restart_allowed,
+                        egui::Button::new("Connect private updates…"),
+                    )
+                    .clicked()
             {
                 self.token_input = Some(String::new());
             }
             if ui
                 .small_button("Retry update")
-                .on_hover_text(error)
+                .on_hover_text(error.message())
                 .clicked()
             {
                 self.error = None;
@@ -718,6 +761,20 @@ mod tests {
     }
 
     #[test]
+    fn only_rejected_credentials_prompt_for_a_token() {
+        assert!(matches!(
+            request_error(ureq::Error::StatusCode(401)),
+            UpdateError::Credential
+        ));
+        for status in [403, 404, 429, 500] {
+            assert!(matches!(
+                request_error(ureq::Error::StatusCode(status)),
+                UpdateError::Other(_)
+            ));
+        }
+    }
+
+    #[test]
     fn unchanged_release_poll_keeps_offer_and_transfers_no_metadata_body() {
         use std::io::{BufRead, BufReader};
         use std::net::TcpListener;
@@ -729,7 +786,7 @@ mod tests {
                 r#"{{"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{{"name":"lotus456-desktop-test","id":9,"size":42,"digest":"sha256:{}"}}]}}"#,
                 "a".repeat(64)
             );
-            for poll in 0..3 {
+            for poll in 0..4 {
                 let (mut stream, _) = server.accept().unwrap();
                 let headers: Vec<_> = BufReader::new(&stream)
                     .lines()
@@ -740,11 +797,12 @@ mod tests {
                     headers
                         .iter()
                         .any(|line| line.eq_ignore_ascii_case("If-None-Match: W/\"one\"")),
-                    poll > 0
+                    matches!(poll, 1 | 2)
                 );
                 let (status, etag, body) = match poll {
                     0 => ("200 OK", "ETag: W/\"one\"\r\n", body.as_str()),
                     1 => ("304 Not Modified", "", ""),
+                    2 => ("404 Not Found", "", ""),
                     _ => (
                         "200 OK",
                         "",
@@ -767,7 +825,7 @@ mod tests {
             }
         });
         let mut cached = ReleaseCheck::default();
-        for expected_id in [Some(9), Some(9), None] {
+        for expected_id in [Some(9), Some(9), None, None] {
             cached = cached.refresh(agent.get(&url), "v1.0.0", "test").unwrap();
             assert_eq!(cached.offer.as_ref().map(|offer| offer.id), expected_id);
         }
