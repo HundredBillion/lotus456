@@ -354,3 +354,24 @@ fn typed_one_key_at_a_time() {
     assert!(wb.get(a("A3")).is_none());
     assert!(wb.get(a("A4")).is_some());
 }
+
+#[test]
+fn append_obeys_both_sheet_edges_without_partial_writes() {
+    for cmd in [
+        "{APPENDBELOW A65535;B1..B2}",
+        "{APPENDRIGHT IU1;B1..C1}",
+        "{APPENDBELOW IV1;B1..C1}",
+        "{APPENDRIGHT A65536;B1..B2}",
+    ] {
+        let mut wb = book(
+            &[("A1", "10"), ("B1", "1"), ("C1", "2"), ("B2", "3")],
+            &[cmd],
+        );
+        let before = wb.clone();
+        assert!(run(&mut wb).is_err());
+        assert_eq!(wb, before);
+    }
+    let mut wb = book(&[("B1", "9")], &["{APPENDRIGHT IU65536;B1}"]);
+    run(&mut wb).unwrap();
+    assert_eq!(num(&wb, "IV65536"), 9.0);
+}

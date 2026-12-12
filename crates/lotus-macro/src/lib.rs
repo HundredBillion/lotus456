@@ -1031,6 +1031,16 @@ impl<'a, H: Host> Runner<'a, H> {
             "APPENDBELOW" | "APPENDRIGHT" => {
                 let (ts, te) = self.location(arg(0)?, key)?;
                 let (ss, se) = self.location(arg(1)?, key)?;
+                let (col0, row0) = if key == "APPENDBELOW" {
+                    (u32::from(ts.col), u32::from(te.row) + 1)
+                } else {
+                    (u32::from(te.col) + 1, u32::from(ts.row))
+                };
+                if col0 + u32::from(se.col - ss.col) > u32::from(u8::MAX)
+                    || row0 + u32::from(se.row - ss.row) > u32::from(u16::MAX)
+                {
+                    return Err(ErrorKind::cmd(key, "destination does not fit on the sheet"));
+                }
                 let engine_values: Vec<(Address, Cell)> = {
                     let eng = self.engine();
                     let mut v = Vec::new();
@@ -1038,11 +1048,7 @@ impl<'a, H: Host> Runner<'a, H> {
                         for row in ss.row..=se.row {
                             let from = Address::new(ss.sheet, col, row);
                             let (dc, dr) = (col - ss.col, row - ss.row);
-                            let to = if key == "APPENDBELOW" {
-                                Address::new(ts.sheet, ts.col + dc, te.row + 1 + dr)
-                            } else {
-                                Address::new(ts.sheet, te.col + 1 + dc, ts.row + dr)
-                            };
+                            let to = Address::new(ts.sheet, col0 as u8 + dc, row0 as u16 + dr);
                             match self.wb.get(from) {
                                 None => {}
                                 Some(Cell::Formula { .. }) => {
