@@ -119,20 +119,9 @@ impl<H: Host> Runner<'_, H> {
             Some(f) => f,
             None => format_for(&name, command)?,
         };
-        if self.host.file_exists(&name) {
-            match existing {
-                Existing::Cancel => return Ok(false),
-                Existing::Replace => {}
-                Existing::Backup => {
-                    let bak = match name.rsplit_once('.') {
-                        Some((stem, _)) => format!("{stem}.bak"),
-                        None => format!("{name}.bak"),
-                    };
-                    self.host
-                        .rename_file(&name, &bak)
-                        .map_err(|e| ErrorKind::cmd(command, e))?;
-                }
-            }
+        let exists = self.host.file_exists(&name);
+        if exists && existing == Existing::Cancel {
+            return Ok(false);
         }
         let bytes = match part {
             Some((b, values)) => {
@@ -148,9 +137,19 @@ impl<H: Host> Runner<'_, H> {
             }
         }
         .map_err(|e| ErrorKind::cmd(command, e.to_string()))?;
-        self.host
-            .write_file(&name, &bytes)
-            .map_err(|e| ErrorKind::cmd(command, e))?;
+        if exists && existing == Existing::Backup {
+            let stem = name
+                .rsplit_once('.')
+                .map_or(name.as_str(), |(stem, _)| stem);
+            let backup = format!("{stem}.bak");
+            if name.eq_ignore_ascii_case(&backup) {
+                return Err(ErrorKind::cmd(command, "backup name matches workbook name"));
+            }
+            self.host.write_with_backup(&name, &bytes, &backup)
+        } else {
+            self.host.write_file(&name, &bytes)
+        }
+        .map_err(|e| ErrorKind::cmd(command, e))?;
         if part.is_none() {
             self.file_name = Some(name);
         }

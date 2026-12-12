@@ -117,3 +117,14 @@ fn saving_as_123_keeps_sheets_and_names() {
     assert_eq!(saved.name("TOTAL").map(|n| n.start), Some(a("A2")));
     assert_eq!(saved.sheets.len(), 2);
 }
+
+#[test]
+fn backup_save_serialization_failure_keeps_original_and_previous_backup() {
+    let mut wb = book(&[("A1", "1")], &[r#"{FILE-SAVE "report.wk1";;;"backup"}"#]);
+    let mut host = Scripted::default();
+    host.files.insert("report.wk1".into(), vec![1]);
+    host.files.insert("report.bak".into(), vec![2]);
+    assert!(run(&mut wb, &mut host).is_err());
+    assert_eq!(host.files.get("report.wk1"), Some(&vec![1]));
+    assert_eq!(host.files.get("report.bak"), Some(&vec![2]));
+}

@@ -116,6 +116,12 @@ pub trait Host {
     fn file_exists(&mut self, _name: &str) -> bool {
         false
     }
+    /// Keep a copy of a workbook before replacing it.
+    fn write_with_backup(&mut self, from: &str, bytes: &[u8], to: &str) -> Result<(), String> {
+        let previous = self.read_file(from)?;
+        self.write_file(to, &previous)?;
+        self.write_file(from, bytes)
+    }
     /// Rename a file (for the backup made when replacing one).
     fn rename_file(&mut self, from: &str, _to: &str) -> Result<(), String> {
         Err(format!("{from}: this host gives macros no file access"))

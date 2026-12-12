@@ -7,41 +7,6 @@ use lotus_calc::{display_in, Engine, Value};
 use lotus_file::{Address, Block, Cell, Clip, LabelPrefix, SaveFormat, Workbook};
 use std::path::{Path, PathBuf};
 
-fn replace_file(
-    path: &Path,
-    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    let target = match path.canonicalize() {
-        Ok(target) => target,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if path.is_symlink() {
-                return Err(e);
-            }
-            path.to_owned()
-        }
-        Err(e) => return Err(e),
-    };
-    let mut temp = tempfile::NamedTempFile::new_in(
-        target
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new(".")),
-    )?;
-    if let Ok(metadata) = target.metadata() {
-        if metadata.permissions().readonly() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "read-only workbook",
-            ));
-        }
-        temp.as_file().set_permissions(metadata.permissions())?;
-    }
-    write(temp.as_file_mut())?;
-    temp.as_file().sync_all()?;
-    temp.persist(target)?;
-    Ok(())
-}
-
 /// 1-2-3's limits: 256 columns, 65,536 rows, 256 sheets.
 pub const LAST_COL: u8 = 255;
 pub const LAST_ROW: u16 = u16::MAX;
@@ -196,10 +161,14 @@ impl lotus_macro::Host for AppHost {
         std::fs::read(self.path(name)).map_err(|e| format!("{name}: {e}"))
     }
     fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        std::fs::write(self.path(name), bytes).map_err(|e| format!("{name}: {e}"))
+        lotus_file::save_bytes(&self.path(name), bytes).map_err(|e| format!("{name}: {e}"))
     }
     fn file_exists(&mut self, name: &str) -> bool {
         self.path(name).exists()
+    }
+    fn write_with_backup(&mut self, from: &str, bytes: &[u8], to: &str) -> Result<(), String> {
+        lotus_file::save_bytes_with_backup(&self.path(from), bytes, &self.path(to))
+            .map_err(|e| format!("{from}: {e}"))
     }
     fn rename_file(&mut self, from: &str, to: &str) -> Result<(), String> {
         std::fs::rename(self.path(from), self.path(to)).map_err(|e| format!("{from}: {e}"))
@@ -328,8 +297,7 @@ impl Session {
         let setup = &self.keyboard.print_settings().setup;
         setup.to_file(&mut self.wb.print, &self.wb.names);
         let bytes = lotus_file::write(&self.wb, format).map_err(|e| e.to_string())?;
-        replace_file(&path, |file| std::io::Write::write_all(file, &bytes))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        lotus_file::save_bytes(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         self.path = Some(path.clone());
         self.dirty = false;
         Ok(path)
@@ -1443,7 +1411,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("workbook.123");
         std::fs::write(&path, b"original").unwrap();
-        assert!(replace_file(&path, |file| {
+        assert!(lotus_file::replace_file(&path, |file| {
             std::io::Write::write_all(file, b"partial")?;
             Err(std::io::Error::other("write failed"))
         })

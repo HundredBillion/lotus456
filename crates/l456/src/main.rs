@@ -553,10 +553,14 @@ impl lotus_macro::Host for Terminal {
     }
     fn write_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
         eprintln!("[saving {}]", self.path(name).display());
-        std::fs::write(self.path(name), bytes).map_err(|e| format!("{name}: {e}"))
+        lotus_file::save_bytes(&self.path(name), bytes).map_err(|e| format!("{name}: {e}"))
     }
     fn file_exists(&mut self, name: &str) -> bool {
         self.path(name).exists()
+    }
+    fn write_with_backup(&mut self, from: &str, bytes: &[u8], to: &str) -> Result<(), String> {
+        lotus_file::save_bytes_with_backup(&self.path(from), bytes, &self.path(to))
+            .map_err(|e| format!("{from}: {e}"))
     }
     fn rename_file(&mut self, from: &str, to: &str) -> Result<(), String> {
         std::fs::rename(self.path(from), self.path(to)).map_err(|e| format!("{from}: {e}"))

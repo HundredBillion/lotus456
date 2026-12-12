@@ -606,7 +606,7 @@ impl<'h> Session123<'h> {
                     lotus_file::write(wb, f)
                         .map_err(|e| RunError::new(13011, format!("{to}: {e}")))?
                 };
-                std::fs::write(&path, bytes)
+                lotus_file::save_bytes(&path, &bytes)
                     .map_err(|e| RunError::new(13011, format!("{to}: {e}")))?;
                 self.ws.borrow_mut().others[k].0 = to;
                 Value::Empty
@@ -1401,7 +1401,7 @@ impl<'h> Session123<'h> {
                     lotus_file::write(&ws.wb, f)
                         .map_err(|e| RunError::new(13011, format!("{name}: {e}")))?
                 };
-                std::fs::write(&path, bytes)
+                lotus_file::save_bytes(&path, &bytes)
                     .map_err(|e| RunError::new(13011, format!("{name}: {e}")))?;
                 let mut ws = self.ws.borrow_mut();
                 ws.file_name = Some(name);
