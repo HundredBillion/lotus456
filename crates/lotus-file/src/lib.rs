@@ -118,6 +118,17 @@ pub fn save_bytes_with_backup(
     bytes: &[u8],
     backup: &std::path::Path,
 ) -> std::io::Result<()> {
+    save_bytes_with_backup_using(source, bytes, backup, |staged, target| {
+        staged.persist(target).map(|_| ()).map_err(|e| e.error)
+    })
+}
+
+fn save_bytes_with_backup_using(
+    source: &std::path::Path,
+    bytes: &[u8],
+    backup: &std::path::Path,
+    replace: impl FnOnce(tempfile::NamedTempFile, &std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let (staged, original) = stage_file(source, true, |out| std::io::Write::write_all(out, bytes))?;
     if backup.is_symlink() || backup.canonicalize().is_ok_and(|p| p == original) {
         return Err(std::io::Error::other("backup must be a separate file"));
@@ -133,14 +144,66 @@ pub fn save_bytes_with_backup(
         }
         std::io::copy(&mut input, out).map(|_| ())
     })?;
-    copy.persist(backup_path)?;
-    staged.persist(original)?;
+    replace(staged, &original)?;
+    if let Err(error) = copy.persist(backup_path) {
+        let cause = error.error;
+        return match error.file.keep() {
+            Ok((_, path)) => Err(std::io::Error::new(
+                cause.kind(),
+                format!("Workbook saved, but backup failed: {cause}. Previous workbook preserved at {}", path.display()),
+            )),
+            Err(error) => Err(std::io::Error::other(format!(
+                "Workbook saved, but backup failed: {cause}; could not preserve staged backup: {error}"
+            ))),
+        };
+    }
     Ok(())
 }
 
 #[cfg(all(test, unix))]
 mod backup_tests {
     use super::*;
+    #[test]
+    fn failed_final_replace_preserves_both_previous_generations() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("budget.123");
+        let bak = dir.path().join("budget.bak");
+        std::fs::write(&src, b"prior").unwrap();
+        std::fs::write(&bak, b"older").unwrap();
+        let result = save_bytes_with_backup_using(&src, b"new", &bak, |_, _| {
+            Err(std::io::Error::other("injected replacement failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&src).unwrap(), b"prior");
+        assert_eq!(std::fs::read(&bak).unwrap(), b"older");
+    }
+
+    #[test]
+    fn backup_failure_keeps_previous_workbook_after_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("budget.123");
+        let bak = dir.path().join("budget.bak");
+        let old = dir.path().join("old.bak");
+        std::fs::write(&src, b"prior").unwrap();
+        std::fs::write(&bak, b"older").unwrap();
+        let result = save_bytes_with_backup_using(&src, b"new", &bak, |staged, target| {
+            std::fs::rename(&bak, &old)?;
+            std::fs::create_dir(&bak)?;
+            staged.persist(target).map(|_| ()).map_err(|e| e.error)
+        });
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("Previous workbook preserved at"));
+        assert_eq!(std::fs::read(&src).unwrap(), b"new");
+        assert_eq!(std::fs::read(&old).unwrap(), b"older");
+        assert!(std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .any(|entry| {
+                entry.file_name().to_string_lossy().starts_with(".tmp")
+                    && std::fs::read(entry.path()).ok().as_deref() == Some(b"prior")
+            }));
+    }
+
     #[test]
     fn backup_preserves_private_permissions_and_survives_rejected_save() {
         use std::os::unix::fs::PermissionsExt;
